@@ -1,0 +1,430 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>Lem-in Визуализация</title>
+    <style>
+        body { 
+            font-family: Arial, sans-serif; 
+            text-align: center; 
+            background-color: #f5f5f5; 
+            margin: 0; 
+            padding: 20px; 
+        }
+        canvas { 
+            border: 1px solid #333; 
+            margin: 20px auto; 
+            background-color: #fff; 
+            box-shadow: 0 2px 5px rgba(0,0,0,0.1); 
+        }
+        button { 
+            margin: 5px; 
+            padding: 10px 20px; 
+            cursor: pointer; 
+            background-color: #4CAF50; 
+            color: white; 
+            border: none; 
+            border-radius: 5px; 
+            font-size: 16px; 
+        }
+        button:disabled { 
+            cursor: not-allowed; 
+            background-color: #cccccc; 
+        }
+        button:hover:not(:disabled) { 
+            background-color: #45a049; 
+        }
+        h2 { 
+            color: #333; 
+            margin-bottom: 20px; 
+        }
+        p { 
+            font-size: 18px; 
+            color: #333; 
+        }
+        #controls { 
+            margin-bottom: 20px; 
+        }
+        #info-panel {
+            margin: 20px auto;
+            max-width: 800px;
+            background-color: #fff;
+            padding: 15px;
+            border-radius: 5px;
+            box-shadow: 0 2px 5px rgba(0,0,0,0.1);
+            text-align: left;
+        }
+        .path-info {
+            margin-bottom: 10px;
+            padding: 5px;
+            border-radius: 3px;
+            background-color: #f0f0f0;
+        }
+        #loading {
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            height: 100px;
+            font-size: 20px;
+        }
+        .ant {
+            position: absolute;
+            font-size: 10px;
+            transform: translate(-50%, -50%);
+            transition: all 0.5s ease;
+        }
+    </style>
+</head>
+<body>
+    <h2>Lem-in Визуализация</h2>
+    
+    <div id="loading">Загрузка данных...</div>
+    
+    <div id="content" style="display: none;">
+        <div id="controls">
+            <button id="prevBtn" onclick="prevStep()" disabled>Предыдущий</button>
+            <button id="nextBtn" onclick="nextStep()">Следующий</button>
+            <button id="playBtn" onclick="toggleAutoPlay()">Воспроизвести</button>
+            <button id="resetBtn" onclick="resetVisualization()">Сбросить</button>
+        </div>
+        
+        <p>Шаг: <span id="stepNum">0</span> / <span id="totalSteps">0</span></p>
+        <p id="currentMoves"></p>
+        
+        <canvas id="visualCanvas" width="800" height="600"></canvas>
+        
+        <div id="info-panel">
+            <h3>Информация о муравейнике</h3>
+            <p>Количество муравьев: <span id="antsCount">0</span></p>
+            <p>Начальная комната: <span id="startRoom">-</span></p>
+            <p>Конечная комната: <span id="endRoom">-</span></p>
+            <h3>Найденные пути:</h3>
+            <div id="paths-container"></div>
+        </div>
+    </div>
+
+    <script>
+        // Глобальные переменные
+        let vizData = null;
+        let roomCoordinates = {};
+        let currentStep = 0;
+        let autoPlay = false;
+        let intervalId = null;
+        let antPositions = {};
+        let totalSteps = 0;
+        
+        // Константы для рисования
+        const ROOM_RADIUS = 20;
+        const CANVAS_WIDTH = 800;
+        const CANVAS_HEIGHT = 600;
+        const MARGIN = 50;
+        
+        // Элементы DOM
+        const prevBtn = document.getElementById("prevBtn");
+        const nextBtn = document.getElementById("nextBtn");
+        const playBtn = document.getElementById("playBtn");
+        const stepNumDisplay = document.getElementById("stepNum");
+        const totalStepsDisplay = document.getElementById("totalSteps");
+        const currentMovesDisplay = document.getElementById("currentMoves");
+        const canvas = document.getElementById("visualCanvas");
+        const ctx = canvas.getContext("2d");
+        
+        // Загрузка данных с сервера
+        async function loadData() {
+            try {
+                const response = await fetch('http://localhost:8080/api/visualization');
+                if (!response.ok) {
+                    throw new Error(`HTTP error! status: ${response.status}`);
+                }
+                vizData = await response.json();
+                
+                // Скрыть загрузку и показать контент
+                document.getElementById("loading").style.display = "none";
+                document.getElementById("content").style.display = "block";
+                
+                // Обновить информацию
+                document.getElementById("antsCount").textContent = vizData.inputData.Ants;
+                document.getElementById("startRoom").textContent = vizData.inputData.StartRoom;
+                document.getElementById("endRoom").textContent = vizData.inputData.EndRoom;
+                
+                // Показать найденные пути
+                displayPathsInfo();
+                
+                // Инициализация координат комнат
+                calculateRoomCoordinates();
+                
+                // Инициализация позиций муравьев
+                initAntPositions();
+                
+                // Установка общего количества шагов
+                totalSteps = vizData.moves.length;
+                totalStepsDisplay.textContent = totalSteps;
+                
+                // Отрисовка первоначального состояния
+                drawStep(0);
+            } catch (error) {
+                console.error('Ошибка загрузки данных:', error);
+                document.getElementById("loading").textContent = "Ошибка загрузки данных. Убедитесь, что сервер запущен.";
+            }
+        }
+        
+        // Отображение информации о путях
+        function displayPathsInfo() {
+            const pathsContainer = document.getElementById("paths-container");
+            pathsContainer.innerHTML = "";
+            
+            vizData.paths.forEach((path, index) => {
+                const pathDiv = document.createElement("div");
+                pathDiv.className = "path-info";
+                pathDiv.textContent = `Путь ${index + 1}: ${path.join(" -> ")}`;
+                pathsContainer.appendChild(pathDiv);
+            });
+        }
+        
+        // Расчет координат комнат
+        function calculateRoomCoordinates() {
+            const rooms = vizData.inputData.Rooms;
+            
+            // Найти максимальные значения X и Y
+            let maxX = 0, maxY = 0;
+            for (const room of rooms) {
+                if (room.X > maxX) maxX = room.X;
+                if (room.Y > maxY) maxY = room.Y;
+            }
+            
+            // Если maxY мало (например, все Y равны 0), добавляем минимальный шаг
+            if (maxY < 1) {
+                maxY = rooms.length; // Используем количество комнат для вертикального распределения
+            }
+            
+            // Рассчитать масштаб
+            const scaleX = (CANVAS_WIDTH - 2 * MARGIN) / maxX;
+            const scaleY = (CANVAS_HEIGHT - 2 * MARGIN) / maxY;
+            const scale = Math.min(scaleX, scaleY);
+            
+            // Установить координаты для каждой комнаты
+            let index = 0;
+            for (const room of rooms) {
+                let yOffset;
+                // Если все Y одинаковы, распределяем комнаты вертикально
+                if (maxY < 1) {
+                    yOffset = (index * (CANVAS_HEIGHT - 2 * MARGIN)) / (rooms.length - 1);
+                    index++;
+                } else {
+                    yOffset = room.Y * scale;
+                }
+                roomCoordinates[room.Name] = {
+                    x: room.X * scale + MARGIN,
+                    y: yOffset + MARGIN
+                };
+            }
+        }
+        
+        // Инициализация начальных позиций муравьев
+        function initAntPositions() {
+            antPositions = {};
+            for (let i = 1; i <= vizData.inputData.Ants; i++) {
+                antPositions[`L${i}`] = vizData.inputData.StartRoom;
+            }
+        }
+        
+        // Отрисовка текущего шага
+        function drawStep(step) {
+            ctx.clearRect(0, 0, CANVAS_WIDTH, CANVAS_HEIGHT);
+            
+            // Нарисовать туннели
+            drawTunnels();
+            
+            // Нарисовать комнаты
+            drawRooms();
+            
+            // Нарисовать муравьев в их текущих позициях
+            drawAnts();
+            
+            // Обновить текст текущих ходов
+            if (step > 0) {
+                currentMovesDisplay.textContent = `Ходы: ${vizData.moves[step - 1]}`;
+            } else {
+                currentMovesDisplay.textContent = "Начальное состояние";
+            }
+            
+            // Обновить элементы управления
+            stepNumDisplay.textContent = step;
+            prevBtn.disabled = step === 0;
+            nextBtn.disabled = step === totalSteps;
+        }
+        
+        // Отрисовка туннелей
+    function drawTunnels() {
+        ctx.strokeStyle = "#999";
+        ctx.lineWidth = 2;
+        
+        const tunnels = vizData.inputData.Tunnels;
+        console.log("Tunnels:", tunnels);
+        for (const tunnel of tunnels) {
+            if (!Array.isArray(tunnel) || tunnel.length !== 2) {
+                console.warn("Invalid tunnel:", tunnel);
+                continue;
+            }
+            const room1 = roomCoordinates[tunnel[0]];
+            const room2 = roomCoordinates[tunnel[1]];
+            console.log(`Drawing tunnel: ${tunnel[0]} (${room1.x}, ${room1.y}) -> ${tunnel[1]} (${room2.x}, ${room2.y})`);
+            
+            if (room1 && room2) {
+                ctx.beginPath();
+                ctx.moveTo(room1.x, room1.y);
+                ctx.lineTo(room2.x, room2.y);
+                ctx.stroke();
+            }
+        }
+    }
+        
+        // Отрисовка комнат
+        function drawRooms() {
+            const startRoom = vizData.inputData.StartRoom;
+            const endRoom = vizData.inputData.EndRoom;
+            
+            for (const [roomName, coords] of Object.entries(roomCoordinates)) {
+                ctx.beginPath();
+                ctx.arc(coords.x, coords.y, ROOM_RADIUS, 0, Math.PI * 2);
+                
+                // Разные цвета для разных типов комнат
+                if (roomName === startRoom) {
+                    ctx.fillStyle = "green";
+                } else if (roomName === endRoom) {
+                    ctx.fillStyle = "red";
+                } else {
+                    ctx.fillStyle = "gray";
+                }
+                
+                ctx.fill();
+                ctx.strokeStyle = "#333";
+                ctx.lineWidth = 1;
+                ctx.stroke();
+                
+                // Название комнаты
+                ctx.fillStyle = "black";
+                ctx.font = "14px Arial";
+                ctx.textAlign = "center";
+                ctx.fillText(roomName, coords.x, coords.y + ROOM_RADIUS + 15);
+            }
+        }
+        
+        // Отрисовка муравьев
+        function drawAnts() {
+            const antSize = 10;
+            ctx.font = "10px Arial";
+            ctx.textAlign = "center";
+            
+            for (const [antName, roomName] of Object.entries(antPositions)) {
+                const room = roomCoordinates[roomName];
+                if (room) {
+                    // Смещение позиции муравья внутри комнаты (чтобы не все были в центре)
+                    const antNumber = parseInt(antName.substring(1));
+                    const angle = (antNumber * 0.5) % (2 * Math.PI);
+                    const offsetX = Math.cos(angle) * (ROOM_RADIUS * 0.5);
+                    const offsetY = Math.sin(angle) * (ROOM_RADIUS * 0.5);
+                    
+                    const x = room.x + offsetX;
+                    const y = room.y + offsetY;
+                    
+                    // Нарисовать муравья
+                    ctx.fillStyle = "black";
+                    ctx.beginPath();
+                    ctx.arc(x, y, antSize / 2, 0, Math.PI * 2);
+                    ctx.fill();
+                    
+                    // Нарисовать номер муравья
+                    ctx.fillStyle = "white";
+                    ctx.fillText(antName.substring(1), x, y + 3);
+                }
+            }
+        }
+        
+        // Переход к следующему шагу
+        function nextStep() {
+            if (currentStep < totalSteps) {
+                currentStep++;
+                updateAntPositions(currentStep);
+                drawStep(currentStep);
+            }
+        }
+        
+        // Переход к предыдущему шагу
+        function prevStep() {
+            if (currentStep > 0) {
+                currentStep--;
+                // Сбросить и обновить позиции муравьев до текущего шага
+                initAntPositions();
+                for (let i = 0; i < currentStep; i++) {
+                    processMove(vizData.moves[i]);
+                }
+                drawStep(currentStep);
+            }
+        }
+        
+        // Обновление позиций муравьев для текущего шага
+        function updateAntPositions(step) {
+            if (step > 0) {
+                const moveStr = vizData.moves[step - 1];
+                processMove(moveStr);
+            }
+        }
+        
+        // Обработка строки хода
+        function processMove(moveStr) {
+            const moves = moveStr.split(" ");
+            for (const move of moves) {
+                const parts = move.split("-");
+                if (parts.length === 2) {
+                    const antName = parts[0];
+                    const roomName = parts[1];
+                    antPositions[antName] = roomName;
+                }
+            }
+        }
+        
+        // Включение/выключение автовоспроизведения
+        function toggleAutoPlay() {
+            autoPlay = !autoPlay;
+            playBtn.textContent = autoPlay ? "Пауза" : "Воспроизвести";
+            
+            if (autoPlay) {
+                intervalId = setInterval(() => {
+                    if (currentStep < totalSteps) {
+                        nextStep();
+                    } else {
+                        clearInterval(intervalId);
+                        autoPlay = false;
+                        playBtn.textContent = "Воспроизвести";
+                    }
+                }, 1000);
+            } else {
+                clearInterval(intervalId);
+            }
+        }
+        
+        // Сброс визуализации
+        function resetVisualization() {
+            currentStep = 0;
+            if (autoPlay) {
+                clearInterval(intervalId);
+                autoPlay = false;
+                playBtn.textContent = "Воспроизвести";
+            }
+            initAntPositions();
+            drawStep(0);
+        }
+        
+        // Обработка нажатий клавиш
+        document.addEventListener("keydown", (e) => {
+            if (e.key === "ArrowRight") nextStep();
+            if (e.key === "ArrowLeft") prevStep();
+            if (e.key === " ") toggleAutoPlay();  // Пробел для воспроизведения/паузы
+            if (e.key === "Escape") resetVisualization();  // Escape для сброса
+        });
+        
+        // Загрузить данные при загрузке страницы
+        window.onload = loadData;
+    </script>
+</body>
+</html>
